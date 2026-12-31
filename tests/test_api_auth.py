@@ -201,6 +201,15 @@ class InvalidInputTests(unittest.TestCase):
             result = harness.client.post("/api/chat", content=b"{", headers={"content-type": "application/json"})
         self.assertEqual(result.status_code, 401)
 
+    def test_one_character_question_is_rejected_after_authorization(self):
+        with AppWithAuth(membership=_membership_context(Role.EMPLOYEE)) as harness:
+            response = harness.client.post(
+                "/api/chat", json={"question": "x"},
+                headers={"X-Organization-ID": str(ORGANIZATION_ID)},
+            )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {"detail": "Invalid chat request"})
+
     def test_chat_rejected_input_is_bounded_and_redacted(self):
         with AppWithAuth(membership=_membership_context(Role.EMPLOYEE)) as harness:
             for size, status in [(3100, 422), (42000, 413)]:
