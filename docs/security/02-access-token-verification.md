@@ -1,0 +1,109 @@
+# Supabase access-token verification
+
+The API authenticates chat and ingestion before parsing their bodies. Both features remain disabled. Ingestion and membership writes require an online session check. The pilot admin key has no authority.
+
+## Choosing a dependency
+
+For a normal protected handler, inject
+`principal: Annotated[AuthenticatedPrincipal, Depends(get_authenticated_principal)]`.
+For a sensitive operation such as changing permissions, use
+`Depends(require_current_session)` instead. Both are in
+[app/api/deps.py](../../app/api/deps.py). Use one dependency per operation.
+The caller cannot select the verification mode.
+
+Both return a frozen principal with the verified subject UUID. CurrentSession also carries token expiry and monotonic check time. Membership commands reject expired tokens and checks aged five seconds or more. Retry with a fresh online verification. No database access, profile activation, tenant selection or
+authorization happens here. In particular, the JWT role cannot grant
+organization privileges. Never use user metadata to authorize an action.
+
+## Trust boundary
+
+1. Configure the HTTPS project origin in `SUPABASE_PROJECT_URL`. Phase 4.3
+   derives the exact issuer and public key endpoint. The project signing
+   contract is ES256 with EC P-256. Changing algorithms requires a review.
+2. Accept exactly one Authorization header with a Bearer credential. Limit
+   the token to 16 KiB. Allow only the JWT type, pinned algorithm and bounded
+   key ID in the header. The ID only selects a key from the trusted set.
+3. PyJWT verifies the signature, exact issuer, single audience
+   `authenticated`, expiration, issued-at time and optional not-before time.
+   Times must be nonnegative integer seconds. There is no clock leeway.
+4. Require nonzero UUIDs for `sub` and `session_id`, `role=authenticated`,
+   `aal1` or `aal2`, and a literal boolean false for `is_anonymous`. This
+   contract targets first-party user sessions. Reject project API tokens,
+   OAuth client tokens and conflicting token-type markers. Supabase user
+   tokens need no custom token-type claim. Email, phone and metadata play
+   no part in verification.
+
+## Key rotation and outages
+
+The [Auth client](../../app/auth/supabase.py) fetches the configured
+`/auth/v1/.well-known/jwks.json` without credentials. Both HTTP operations
+verify TLS, ignore environment proxies, refuse redirects, request identity
+encoding and cap JSON at 64 KiB. `AUTH_HTTP_TIMEOUT` defaults to 10 seconds
+per exchange, including an overall deadline in addition to HTTPX I/O limits.
+
+Each worker stores at most 16 public keys. Its monotonic lifetime is the
+smaller of `AUTH_JWKS_CACHE_SECONDS` (Phase 4.3 default 900) and 600 seconds.
+A lock coalesces misses. After a successful initial lookup one unexpected key
+ID may trigger an immediate refresh. A missing ID on the initial fetch,
+subsequent refreshes and failures all start a 30-second cooldown shared
+across IDs. There is no negative cache keyed by attacker input. Signature
+failure alone never triggers refresh. A successful fetch replaces the set.
+During an outage a known key works only until its original deadline.
+
+An unseen rotation may temporarily reject a legitimate token during cooldown
+or while the upstream cache still has the old set. Stage new keys in advance,
+use unique IDs and allow for both caches when retiring keys. Restart all
+workers to clear local state in an emergency. This cannot purge the upstream
+cache. See [Supabase's JWKS guidance](https://supabase.com/docs/guides/auth/jwts).
+
+## Expiration and revocation
+
+Local verification can accept an already issued token until expiration
+even after sign-out or revocation. The application never exchanges refresh
+tokens. Keep issuer token lifetimes short and clocks synchronized.
+
+For sensitive actions, provision `SUPABASE_PUBLISHABLE_KEY` with the same
+project's publishable key. No service-role key is needed or accepted.
+After local verification, the stronger dependency sends the same access
+token to the project's `GET /auth/v1/user` with that publishable key.
+Supabase Auth [looks up the signed session ID](https://github.com/supabase/auth/blob/master/internal/api/auth.go).
+Require the current user ID to match, reject anonymous users and recheck
+expiration after the response. Never cache this result or fall back to
+local-only verification. The check is valid at a point in time. Revocation
+can race an action, and some session limits take effect on refresh. This
+does not enforce recent login or MFA.
+
+| Result | HTTP behavior |
+| --- | --- |
+| Missing, invalid or expired credential, unknown ID after successful lookup, or explicit user/session denial | 401 with `WWW-Authenticate: Bearer` |
+| Missing configuration, unusable keys without a valid cache hit, timeout, bad project key, ambiguous gateway failure or unusable Auth response | 503 without a Bearer challenge |
+
+Failures expose fixed messages. Request IDs are generated by the server.
+Keep credentials out of URLs, proxy logs and tracing. Do not record request
+headers, tokens, provider payloads, identity claims or exception locals.
+
+## Offline verification in Windows CMD
+
+Use the existing Python 3.10 environment with the pins in `requirements.txt`.
+The focused tests use in-memory P-256 keys and HTTPX transports. The full
+runner disables dotenv for both settings classes and isolates the environment.
+
+```bat
+cd /d "%USERPROFILE%\Downloads\DocuMind-AI"
+call .venv\Scripts\activate.bat
+python -m pip check
+python -m unittest discover -s tests -p test_access_tokens.py -v
+python -m integration offline
+git diff --check
+git diff --exit-code HEAD -- tests/test_pilot_guardrails.py
+```
+
+These checks do not establish the live issuer's claim shape, deployed key
+set, session error responses or tenant isolation. Verify those separately
+before enabling production traffic.
+
+Further reading includes the [Supabase claim reference](https://supabase.com/docs/guides/auth/jwt-fields),
+[session lifecycle](https://supabase.com/docs/guides/auth/sessions),
+[Auth errors](https://supabase.com/docs/guides/auth/debugging/error-codes),
+[FastAPI HTTPBearer](https://fastapi.tiangolo.com/reference/security/#fastapi.security.HTTPBearer)
+and [PyJWT verification API](https://pyjwt.readthedocs.io/en/stable/api.html).

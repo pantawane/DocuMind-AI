@@ -1,11 +1,13 @@
 from pathlib import Path
 import re
 from typing import Iterable
+
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from docx import Document as DocxDocument
 
+from app.core.config import get_settings
 
 SUPPORTED = {".pdf", ".txt", ".md", ".docx"}
 
@@ -26,7 +28,12 @@ def load_file(path: Path) -> list[Document]:
 
 
 def chunk_documents(docs: Iterable[Document]) -> list[Document]:
-    splitter = RecursiveCharacterTextSplitter(chunk_size=900, chunk_overlap=120, add_start_index=True)
+    settings = get_settings()
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=settings.chunk_size,
+        chunk_overlap=settings.chunk_overlap,
+        add_start_index=True,
+    )
     chunks: list[Document] = []
     for doc in docs:
         doc_chunks = splitter.split_documents([doc])

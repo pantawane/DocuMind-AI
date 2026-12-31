@@ -1,0 +1,44 @@
+name: documind-acceptance
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg17-bookworm@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+    container_name: documind-acceptance-pg
+    labels:
+      documind.disposable: ${DM_TEST_ID:?Use python -m integration start}
+    ports:
+      - "127.0.0.1:55437:5432"
+    mem_limit: 512m
+    cpus: 1
+    shm_size: 64m
+    tmpfs:
+      - /var/lib/postgresql/data:size=256m
+      - /run/documind:size=1m
+    volumes:
+      - ./.state/server:/bootstrap:ro
+    environment:
+      POSTGRES_USER: dm_test_admin
+      POSTGRES_DB: documind_disposable
+      POSTGRES_PASSWORD_FILE: /bootstrap/admin
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    # Copy the key to Linux tmpfs to enforce 0600 even on Windows bind mounts.
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        install -o postgres -m 600 /bootstrap/server.key /run/documind/server.key
+        printf '%s\n' 'local all all scram-sha-256' 'hostssl documind_disposable all all scram-sha-256' > /run/documind/hba
+        exec docker-entrypoint.sh postgres \
+          -c cluster_name=dm_${DM_TEST_ID:?Missing test id} \
+          -c hba_file=/run/documind/hba -c ssl=on \
+          -c ssl_cert_file=/bootstrap/server.crt -c ssl_key_file=/run/documind/server.key \
+          -c shared_buffers=32MB -c work_mem=2MB -c max_connections=16 \
+          -c log_min_error_statement=panic
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "documind_disposable", "-U", "dm_test_admin"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+networks:
+  default:
+    labels:
+      documind.disposable: ${DM_TEST_ID:?Missing test id}

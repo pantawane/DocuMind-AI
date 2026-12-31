@@ -1,29 +1,22 @@
-import json
-import sqlite3
-from datetime import datetime, timezone
+"""SQLite audit write, delegating to the audit repository.
+
+``init_db()`` creates the audit table; ``write_audit()`` records one chat
+request. Connection management lives in :mod:`app.db.session`; the persistence
+abstraction lives in :mod:`app.repositories.audit_repository`.
+"""
+
 from app.core.config import get_settings
+from app.db.session import init_db as init_db_schema
+from app.repositories.audit_repository import AuditRepository
 
 settings = get_settings()
 
+_repository = AuditRepository()
+
+
 def init_db() -> None:
-    con = sqlite3.connect(settings.audit_db_path)
-    con.execute(
-        """CREATE TABLE IF NOT EXISTS query_audit (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT NOT NULL,
-            question TEXT NOT NULL,
-            source_used TEXT NOT NULL,
-            trace_json TEXT NOT NULL
-        )"""
-    )
-    con.commit()
-    con.close()
+    init_db_schema()
+
 
 def write_audit(question: str, source_used: str, trace: list[str]) -> None:
-    con = sqlite3.connect(settings.audit_db_path)
-    con.execute(
-        "INSERT INTO query_audit(created_at, question, source_used, trace_json) VALUES (?, ?, ?, ?)",
-        (datetime.now(timezone.utc).isoformat(), question, source_used, json.dumps(trace)),
-    )
-    con.commit()
-    con.close()
+    _repository.write_audit(question, source_used, trace)

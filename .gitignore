@@ -159,6 +159,39 @@ ENV/
 env.bak/
 venv.bak/
 
+# DocuMind local credentials and generated TLS material
+.env.*
+!/.env.example
+*.env
+.envrc.*
+integration/.state/
+*.pem
+*.key
+*.crt
+*.cer
+*.csr
+*.p12
+*.pfx
+credentials.json
+secrets.json
+.secrets/
+.npmrc
+
+# Local tooling and test output
+.claude/settings.local.json
+node_modules/
+test-results/
+playwright-report/
+
+# Runtime databases, journals and uploaded documents
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+uploads/
+
 # Spyder project settings
 .spyderproject
 .spyproject
