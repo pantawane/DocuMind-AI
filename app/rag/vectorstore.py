@@ -1,113 +1,39 @@
-import time
-from pinecone import Pinecone, ServerlessSpec
-from langchain_groq import ChatGroq
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_pinecone import PineconeVectorStore
-from app.core.config import get_settings
+"""Backward-compatible shim over :mod:`app.providers.vectorstore`.
 
-settings = get_settings()
+The Pinecone implementation moved to ``app/providers/vectorstore.py`` (Step 3 of
+the phase-2 plan). This module keeps the import path ``app.rag.vectorstore``
+working for existing callers and tests.
 
+Test compatibility notes:
+- ``settings`` is the same cached :class:`app.core.config.Settings` instance,
+  so ``patch.object(vectorstore.settings, ...)`` in the pilot tests takes
+  effect for the provider code too.
+- ``Pinecone`` is imported into this module's namespace, so
+  ``patch("app.rag.vectorstore.Pinecone", ...)`` is honoured: the injected
+  client is passed straight into ``ensure_index``.
+"""
 
-_embeddings = None
-_vectorstore = None
-_llm = None
+from app.providers.vectorstore import PineconeControl as Pinecone
 
+from app.providers import vectorstore as _providers
 
-EMBEDDING_DIMENSIONS = {
-    "sentence-transformers/all-minilm-l6-v2": 384,
-    "all-minilm-l6-v2": 384,
-}
+settings = _providers.settings
+EMBEDDING_DIMENSIONS = _providers.EMBEDDING_DIMENSIONS
 
-
-def get_embedding_dimension(model_name: str | None = None) -> int:
-    name = (model_name or settings.embedding_model or "").strip()
-    if not name:
-        raise RuntimeError("Embedding model is not configured")
-
-    normalized = name.lower()
-    if normalized in EMBEDDING_DIMENSIONS:
-        return EMBEDDING_DIMENSIONS[normalized]
-    if "all-minilm-l6-v2" in normalized:
-        return 384
-
-    raise ValueError(
-        f"Unsupported embedding model '{name}' for Pinecone. "
-        "Add the matching dimension to EMBEDDING_DIMENSIONS."
-    )
-
-
-def get_embeddings():
-    global _embeddings
-    if _embeddings is None:
-        if not settings.embedding_model:
-            raise RuntimeError("EMBEDDING_MODEL is missing")
-        _embeddings = HuggingFaceEmbeddings(
-            model_name=settings.embedding_model,  # sentence-transformers/all-MiniLM-L6-v2
-            encode_kwargs={"normalize_embeddings": True},
-        )
-    return _embeddings
-
-
-def get_llm():
-    global _llm
-    if _llm is None:
-        if not settings.groq_api_key:
-            raise RuntimeError("GROQ_API_KEY is missing")
-        _llm = ChatGroq(
-            model=settings.groq_model,  # openai/gpt-oss-20b
-            api_key=settings.groq_api_key,
-        )
-    return _llm
+get_embedding_dimension = _providers.get_embedding_dimension
+get_embeddings = _providers.get_embeddings
+get_vectorstore = _providers.get_vectorstore
+get_retriever = _providers.get_retriever
+add_documents = _providers.add_documents
 
 
 def ensure_index():
-    if not settings.pinecone_api_key:
-        raise RuntimeError("PINECONE_API_KEY is missing")
+    """Ensure the configured index exists, using this module's ``Pinecone``.
 
-    desired_dimension = get_embedding_dimension()
+    Calling the module-global ``Pinecone`` here keeps
+    ``patch("app.rag.vectorstore.Pinecone", return_value=...)`` effective for
+    callers of ``app.rag.vectorstore.ensure_index``: the constructed client is
+    passed straight into the provider implementation.
+    """
     pc = Pinecone(api_key=settings.pinecone_api_key)
-    names = [x["name"] for x in pc.list_indexes()]
-
-    if settings.pinecone_index_name in names:
-        index_info = pc.describe_index(settings.pinecone_index_name)
-        current_dimension = getattr(index_info, "dimension", None)
-        if current_dimension is None and isinstance(index_info, dict):
-            current_dimension = index_info.get("dimension")
-
-        if current_dimension is not None and current_dimension != desired_dimension:
-            pc.delete_index(name=settings.pinecone_index_name)
-            while settings.pinecone_index_name in [x["name"] for x in pc.list_indexes()]:
-                time.sleep(1)
-
-    if settings.pinecone_index_name not in [x["name"] for x in pc.list_indexes()]:
-        pc.create_index(
-            name=settings.pinecone_index_name,
-            dimension=desired_dimension,
-            metric="cosine",
-            spec=ServerlessSpec(cloud="aws", region="us-east-1"),
-        )
-        while not pc.describe_index(settings.pinecone_index_name).status["ready"]:
-            time.sleep(1)
-
-    return pc.Index(settings.pinecone_index_name)
-
-
-def get_vectorstore():
-    global _vectorstore
-    if _vectorstore is None:
-        index = ensure_index()
-        _vectorstore = PineconeVectorStore(
-            index=index,
-            embedding=get_embeddings(),
-            namespace=settings.pinecone_namespace,
-        )
-    return _vectorstore
-
-
-def get_retriever():
-    return get_vectorstore().as_retriever(search_kwargs={"k": settings.top_k})
-
-
-def add_documents(chunks):
-    store = get_vectorstore()
-    return store.add_documents(chunks)
+    return _providers.ensure_index(pc=pc)
